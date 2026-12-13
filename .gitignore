@@ -1,0 +1,27 @@
+# Python
+backend/venv/
+backend/__pycache__/
+backend/**/__pycache__/
+backend/*.db
+backend/receiptwise.db
+backend/uploads/*
+!backend/uploads/.gitkeep
+*.pyc
+.pytest_cache/
+.env
+backend/.env
+*.db
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# OS / IDE / Cursor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.cursor/
+
+# Debug / local
+debug-*.log

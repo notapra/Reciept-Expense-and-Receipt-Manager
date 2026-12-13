@@ -1,0 +1,164 @@
+"""ReceiptWise Flask application factory."""
+import os
+from datetime import timedelta
+
+from dotenv import load_dotenv
+from flask import Flask, jsonify
+from flask_cors import CORS
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
+from flask_wtf.csrf import CSRFProtect, CSRFError
+
+load_dotenv()
+
+# Extensions created here; initialized in create_app
+csrf = CSRFProtect()
+limiter = Limiter(key_func=get_remote_address, default_limits=["200 per hour"])
+
+
+def create_app(test_config=None):
+    app = Flask(__name__)
+
+    # --- Config ---
+    secret = os.environ.get("SECRET_KEY", "dev-only-change-me")
+    debug = os.environ.get("DEBUG", "False").lower() in ("1", "true", "yes")
+    frontend_origin = os.environ.get("FRONTEND_ORIGIN", "http://localhost:5173")
+    database_url = os.environ.get("DATABASE_URL")
+
+    # Render/Heroku sometimes use postgres:// — SQLAlchemy needs postgresql://
+    if database_url and database_url.startswith("postgres://"):
+        database_url = database_url.replace("postgres://", "postgresql://", 1)
+
+    basedir = os.path.abspath(os.path.dirname(__file__))
+    default_db = "sqlite:///" + os.path.join(basedir, "receiptwise.db")
+
+    app.config.update(
+        SECRET_KEY=secret,
+        DEBUG=debug if test_config is None else False,
+        SQLALCHEMY_DATABASE_URI=database_url or default_db,
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        FRONTEND_ORIGIN=frontend_origin,
+        UPLOAD_FOLDER=os.path.join(basedir, os.environ.get("UPLOAD_FOLDER", "uploads")),
+        MAX_CONTENT_LENGTH=5 * 1024 * 1024,
+        PERMANENT_SESSION_LIFETIME=timedelta(
+            seconds=int(os.environ.get("PERMANENT_SESSION_LIFETIME", 28800))
+        ),
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=not debug,  # Secure in production
+        WTF_CSRF_TIME_LIMIT=None,
+        WTF_CSRF_HEADERS=["X-CSRFToken", "X-CSRF-Token"],
+        WTF_CSRF_CHECK_DEFAULT=True,
+    )
+
+    if test_config:
+        app.config.update(test_config)
+
+    # --- Extensions ---
+    from models import db
+    from auth import login_manager
+
+    db.init_app(app)
+    login_manager.init_app(app)
+    login_manager.session_protection = "strong"
+    csrf.init_app(app)
+    limiter.init_app(app)
+
+    # CORS: credentials required; never "*"
+    CORS(
+        app,
+        origins=[app.config["FRONTEND_ORIGIN"]],
+        supports_credentials=True,
+        allow_headers=["Content-Type", "X-CSRFToken", "X-CSRF-Token"],
+    )
+
+    # Rate-limit login and register (replace registered view callables)
+    for endpoint in ("auth.login", "auth.register"):
+        if endpoint in app.view_functions:
+            app.view_functions[endpoint] = limiter.limit("10 per minute")(
+                app.view_functions[endpoint]
+            )
+
+    # Blueprints
+    from routes import register_blueprints
+
+    register_blueprints(app)
+
+    # Socket.IO
+    from sockets import init_socketio, socketio
+
+    init_socketio(app)
+
+    # Flask-Admin
+    from admin import init_admin
+
+    init_admin(app)
+
+    # Ensure upload dir exists
+    os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
+
+    with app.app_context():
+        db.create_all()
+
+    # --- Security headers ---
+    @app.after_request
+    def set_security_headers(response):
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        return response
+
+    @app.before_request
+    def make_session_permanent():
+        from flask import session
+
+        session.permanent = True
+
+    # --- Error handlers (no stack traces to clients) ---
+    @app.errorhandler(CSRFError)
+    def handle_csrf(e):
+        return jsonify({"error": "CSRF token missing or invalid"}), 400
+
+    @app.errorhandler(400)
+    def bad_request(e):
+        return jsonify({"error": getattr(e, "description", "Bad request")}), 400
+
+    @app.errorhandler(401)
+    def unauthorized(e):
+        return jsonify({"error": "Authentication required"}), 401
+
+    @app.errorhandler(403)
+    def forbidden(e):
+        return jsonify({"error": "Forbidden"}), 403
+
+    @app.errorhandler(404)
+    def not_found(e):
+        return jsonify({"error": "Not found"}), 404
+
+    @app.errorhandler(429)
+    def ratelimit(e):
+        return jsonify({"error": "Too many requests"}), 429
+
+    @app.errorhandler(500)
+    def server_error(e):
+        return jsonify({"error": "Internal server error"}), 500
+
+    @app.route("/api/health")
+    def health():
+        return jsonify({"status": "ok"}), 200
+
+    # Attach socketio for gunicorn/eventlet entry
+    app.socketio = socketio
+    return app
+
+
+# Module-level app for gunicorn / seed / pytest
+app = create_app()
+socketio = app.socketio
+
+
+if __name__ == "__main__":
+    # Development server with Socket.IO
+    debug = os.environ.get("DEBUG", "True").lower() in ("1", "true", "yes")
+    socketio.run(app, host="0.0.0.0", port=5000, debug=debug)
