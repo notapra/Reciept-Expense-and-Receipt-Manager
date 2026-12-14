@@ -28,42 +28,27 @@ export default function Layout() {
         <nav>
           <NavLink to="/app" end className={navClass}>Dashboard</NavLink>
           <NavLink to="/app/expenses" className={navClass}>Expenses</NavLink>
-          <NavLink
-            to="/app/approvals"
-            className={isAdmin ? navClass : disabledClass}
-            title={!isAdmin ? 'Admin only' : undefined}
-            onClick={(e) => { if (!isAdmin) e.preventDefault(); }}
-          >
-            Approvals
-          </NavLink>
+          {isAdmin && (
+            <NavLink to="/app/approvals" className={navClass}>Approvals</NavLink>
+          )}
           <NavLink
             to="/app/members"
             className={canManageMembers || role ? navClass : disabledClass}
           >
             Members
           </NavLink>
-          <NavLink
-            to="/app/categories"
-            className={isAdmin ? navClass : disabledClass}
-            title={!isAdmin ? 'Admin only' : undefined}
-            onClick={(e) => { if (!isAdmin) e.preventDefault(); }}
-          >
-            Categories
-          </NavLink>
+          {isAdmin && (
+            <NavLink to="/app/categories" className={navClass}>Categories</NavLink>
+          )}
           <NavLink
             to="/app/reports"
             className={canExport || canWrite ? navClass : disabledClass}
           >
             Reports
           </NavLink>
-          <NavLink
-            to="/app/audit"
-            className={canViewAudit ? navClass : disabledClass}
-            title={!canViewAudit ? 'Admin only' : undefined}
-            onClick={(e) => { if (!canViewAudit) e.preventDefault(); }}
-          >
-            Audit Log
-          </NavLink>
+          {canViewAudit && (
+            <NavLink to="/app/audit" className={navClass}>Audit Log</NavLink>
+          )}
         </nav>
       </aside>
 
