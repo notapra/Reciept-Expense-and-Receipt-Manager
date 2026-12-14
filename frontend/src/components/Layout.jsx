@@ -1,9 +1,6 @@
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
-const DISCLAIMER =
-  'ReceiptWise organizes records and does not provide tax or legal advice.';
-
 export default function Layout() {
   const {
     user, currentOrg, memberships, selectOrg, role,
@@ -83,13 +80,11 @@ export default function Layout() {
         <main className="content">
           <Outlet />
         </main>
-
-        <footer className="app-footer">{DISCLAIMER}</footer>
       </div>
     </div>
   );
 }
 
 export function PublicFooter() {
-  return <footer className="public-footer">{DISCLAIMER}</footer>;
+  return null;
 }

@@ -4,8 +4,6 @@ Multi-user business expense and receipt tracker with approval workflow.
 
 **Stack:** Flask + SQLAlchemy + Flask-SocketIO + Flask-Admin + Flask-Login · React (Vite) · SQLite locally / Postgres in production.
 
-> ReceiptWise organizes records and does not provide tax or legal advice.
-
 ---
 
 ## Local setup
@@ -26,8 +24,6 @@ copy .env.example .env   # or: cp .env.example .env
 python seed.py           # demo org + users
 python app.py            # http://localhost:5000
 ```
-
-For production Postgres hosts, also install: `pip install psycopg2-binary==2.9.9`
 
 ### 2. Frontend
 
@@ -76,34 +72,41 @@ See `backend/.env.example`:
 | Variable | Purpose |
 |----------|---------|
 | `SECRET_KEY` | Flask session signing |
-| `DEBUG` | `False` in production |
+| `DEBUG` | `False` in production (`SESSION_COOKIE_SAMESITE=None` when false) |
 | `DATABASE_URL` | Postgres URL in production; omit for SQLite |
 | `FRONTEND_ORIGIN` | Exact frontend origin for CORS (never `*`) |
+| `GEMINI_API_KEY` | Google AI Studio key for live receipt scanning |
+| `GEMINI_MODEL` | Optional; default `gemini-3.5-flash-lite` |
 | `PERMANENT_SESSION_LIFETIME` | Session length in seconds |
 | `UPLOAD_FOLDER` | Receipt upload directory |
 
-Frontend optional: `VITE_API_URL` — leave empty when using the Vite proxy; set to the API origin in production.
+Frontend: `VITE_API_URL` — leave empty locally (Vite proxy); set to the API origin at **build time** in production.
 
 ---
 
-## Deployment (Render or similar)
+## Deploy to Render (live + Gemini)
 
-1. **Backend service**
-   - Root: `backend`
-   - Build: `pip install -r requirements.txt && pip install psycopg2-binary`
-   - Start: `SOCKETIO_ASYNC_MODE=eventlet gunicorn --worker-class eventlet -w 1 --bind 0.0.0.0:$PORT app:app`
-   - Add a Postgres database and set `DATABASE_URL`
-   - Set `SECRET_KEY`, `DEBUG=False`, `FRONTEND_ORIGIN=https://your-frontend.onrender.com`, `SESSION_COOKIE_SECURE` via `DEBUG=False`
+Repo includes [`render.yaml`](render.yaml): API web service, static frontend, and free Postgres.
 
-2. **Frontend static site**
-   - Root: `frontend`
-   - Build: `npm install && npm run build`
-   - Publish `dist`
-   - Set `VITE_API_URL` to your backend URL at build time
+1. Push this repo to GitHub (do **not** commit `backend/.env`).
+2. In [Render](https://render.com): **New → Blueprint** → select the repo → apply the blueprint.
+3. When prompted for sync:false secrets, set **`GEMINI_API_KEY`** to your Google AI Studio key (API service only).
+4. Wait for both `receiptwise-api` and `receiptwise-web` to deploy.
+5. Open the **static site URL** (`receiptwise-web`). Register or seed demo users.
+6. Test **Add Expense → upload receipt** — Gemini runs on the API using the host env key.
 
-3. **Confirm on the host before relying on them in production**
-   - **WebSocket support** — Flask-SocketIO needs a host that supports WebSockets (or long-polling). Confirm your plan allows WS upgrades with eventlet/gunicorn.
-   - **Persistent image storage** — local disk (`uploads/`) is ephemeral on many PaaS hosts. For production, mount a persistent disk or move receipts to object storage; otherwise uploaded images are lost on redeploy.
+**Seed demo users (optional)** — Render Dashboard → `receiptwise-api` → Shell:
+
+```bash
+python seed.py
+```
+
+Demo password: `DemoPass123!` (see table above).
+
+**Notes for a class demo**
+- Never put `GEMINI_API_KEY` in git; only in Render env.
+- Free-tier disk is ephemeral — uploaded receipt images can disappear on redeploy (scan/autofill still works).
+- Socket.IO uses WebSockets/long-polling via eventlet; free Render instances may sleep when idle (first request can be slow).
 
 ---
 

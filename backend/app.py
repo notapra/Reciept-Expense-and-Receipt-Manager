@@ -60,7 +60,9 @@ def create_app(test_config=None):
             seconds=int(os.environ.get("PERMANENT_SESSION_LIFETIME", 28800))
         ),
         SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SAMESITE="Lax",
+        # Lax works for same-site local proxy; None is required for
+        # cross-origin credentialed calls (e.g. Render static → API).
+        SESSION_COOKIE_SAMESITE="Lax" if debug else "None",
         SESSION_COOKIE_SECURE=not debug,  # Secure in production
         WTF_CSRF_TIME_LIMIT=None,
         WTF_CSRF_HEADERS=["X-CSRFToken", "X-CSRF-Token"],
