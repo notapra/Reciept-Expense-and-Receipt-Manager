@@ -41,9 +41,12 @@ def create_app(test_config=None):
     frontend_origin = os.environ.get("FRONTEND_ORIGIN", "http://localhost:5173")
     database_url = os.environ.get("DATABASE_URL")
 
-    # Render/Heroku sometimes use postgres:// — SQLAlchemy needs postgresql://
-    if database_url and database_url.startswith("postgres://"):
-        database_url = database_url.replace("postgres://", "postgresql://", 1)
+    # Render/Heroku give postgres:// or postgresql:// — use psycopg3 driver
+    if database_url:
+        if database_url.startswith("postgres://"):
+            database_url = database_url.replace("postgres://", "postgresql+psycopg://", 1)
+        elif database_url.startswith("postgresql://") and "+psycopg" not in database_url.split("://", 1)[0]:
+            database_url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
 
     basedir = os.path.abspath(os.path.dirname(__file__))
     default_db = "sqlite:///" + os.path.join(basedir, "receiptwise.db")
