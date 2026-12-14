@@ -1,8 +1,9 @@
 """Auth helpers: login manager, membership decorator, audit logging."""
 from functools import wraps
 
-from flask import jsonify
+from flask import current_app, jsonify
 from flask_login import LoginManager, current_user
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from models import AuditLog, Membership, db
 
@@ -13,12 +14,69 @@ ROLE_RANK = {"employee": 1, "accountant": 2, "admin": 3, "owner": 4}
 ADMIN_ROLES = ("owner", "admin")
 ALL_ROLES = ("owner", "admin", "employee", "accountant")
 
+_ACCESS_SALT = "receiptwise-access"
+_CSRF_SALT = "receiptwise-csrf"
+
+
+def _serializer(salt: str) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt=salt)
+
+
+def create_access_token(user_id: int) -> str:
+    """Signed Bearer token for cross-origin APIs (Chrome blocks 3rd-party cookies)."""
+    return _serializer(_ACCESS_SALT).dumps({"uid": int(user_id), "v": 1})
+
+
+def access_token_max_age() -> int:
+    lifetime = current_app.config.get("PERMANENT_SESSION_LIFETIME")
+    if lifetime is not None and hasattr(lifetime, "total_seconds"):
+        return int(lifetime.total_seconds())
+    return 28800
+
+
+def verify_access_token(token: str):
+    try:
+        data = _serializer(_ACCESS_SALT).loads(token, max_age=access_token_max_age())
+        return int(data["uid"])
+    except (BadSignature, SignatureExpired, KeyError, TypeError, ValueError):
+        return None
+
+
+def create_csrf_token() -> str:
+    """Stateless CSRF token returned in JSON — no session cookie required."""
+    return _serializer(_CSRF_SALT).dumps({"csrf": True})
+
+
+def verify_csrf_token(token: str) -> bool:
+    if not token:
+        return False
+    try:
+        _serializer(_CSRF_SALT).loads(token, max_age=access_token_max_age())
+        return True
+    except (BadSignature, SignatureExpired):
+        return False
+
 
 @login_manager.user_loader
 def load_user(user_id):
     from models import User
 
     return db.session.get(User, int(user_id))
+
+
+@login_manager.request_loader
+def load_user_from_request(req):
+    """Accept Authorization: Bearer <access_token> when cookies are blocked cross-site."""
+    from models import User
+
+    auth = req.headers.get("Authorization", "")
+    if not auth.lower().startswith("bearer "):
+        return None
+    token = auth.split(" ", 1)[1].strip()
+    user_id = verify_access_token(token)
+    if user_id is None:
+        return None
+    return db.session.get(User, user_id)
 
 
 @login_manager.unauthorized_handler

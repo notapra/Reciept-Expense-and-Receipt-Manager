@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { api, fetchCsrf } from '../api';
+import { api, clearAccessToken, fetchCsrf } from '../api';
 import { connectSocket, disconnectSocket, joinOrg } from '../socket';
 
 const AuthContext = createContext(null);
@@ -56,6 +56,7 @@ export function AuthProvider({ children }) {
     try {
       await api('/api/logout', { method: 'POST' });
     } catch { /* ignore */ }
+    clearAccessToken();
     setUser(null);
     setMemberships([]);
     setCurrentOrg(null);

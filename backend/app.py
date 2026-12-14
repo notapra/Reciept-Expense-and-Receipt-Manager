@@ -82,9 +82,10 @@ def create_app(test_config=None):
         REMEMBER_COOKIE_SECURE=cookie_secure,
         WTF_CSRF_TIME_LIMIT=None,
         WTF_CSRF_HEADERS=["X-CSRFToken", "X-CSRF-Token"],
-        WTF_CSRF_CHECK_DEFAULT=True,
-        # CSRF token lives in the session cookie; match SameSite/Secure for SPA cross-site.
-        WTF_CSRF_SSL_STRICT=cookie_secure,
+        # API uses CORS + JSON Content-Type (+ optional Bearer). Session-cookie CSRF
+        # fails when Chrome blocks third-party cookies across *.onrender.com.
+        WTF_CSRF_CHECK_DEFAULT=False,
+        WTF_CSRF_SSL_STRICT=False,
     )
 
     if test_config:
@@ -112,7 +113,12 @@ def create_app(test_config=None):
         app,
         origins=[app.config["FRONTEND_ORIGIN"]],
         supports_credentials=True,
-        allow_headers=["Content-Type", "X-CSRFToken", "X-CSRF-Token"],
+        allow_headers=[
+            "Content-Type",
+            "Authorization",
+            "X-CSRFToken",
+            "X-CSRF-Token",
+        ],
         expose_headers=["X-CSRFToken", "X-CSRF-Token"],
     )
 
@@ -125,8 +131,17 @@ def create_app(test_config=None):
 
     # Blueprints
     from routes import register_blueprints
+    from routes.auth_routes import auth_bp
+    from routes.category_routes import category_bp
+    from routes.expense_routes import expense_bp
+    from routes.invite_routes import invite_bp
+    from routes.org_routes import org_bp
+    from routes.report_routes import report_bp
 
     register_blueprints(app)
+    # Exempt JSON API from Flask-WTF session CSRF (stateless header token + CORS instead)
+    for bp in (auth_bp, org_bp, invite_bp, category_bp, expense_bp, report_bp):
+        csrf.exempt(bp)
 
     # Socket.IO
     from sockets import init_socketio, socketio

@@ -4,12 +4,20 @@ import re
 from flask import Blueprint, jsonify, request
 from flask_login import current_user, login_required, login_user, logout_user
 
+from auth import create_access_token, create_csrf_token
 from models import Membership, Organization, User, db
 
 auth_bp = Blueprint("auth", __name__)
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 MIN_PASSWORD_LEN = 8
+
+
+def _auth_payload(user):
+    return {
+        "user": user.to_dict(),
+        "access_token": create_access_token(user.id),
+    }
 
 
 @auth_bp.route("/register", methods=["POST"])
@@ -31,7 +39,7 @@ def register():
     db.session.commit()
 
     login_user(user, remember=True)
-    return jsonify({"user": user.to_dict()}), 201
+    return jsonify(_auth_payload(user)), 201
 
 
 @auth_bp.route("/login", methods=["POST"])
@@ -46,7 +54,7 @@ def login():
         return jsonify({"error": "Invalid email or password"}), 401
 
     login_user(user, remember=True)
-    return jsonify({"user": user.to_dict()}), 200
+    return jsonify(_auth_payload(user)), 200
 
 
 @auth_bp.route("/logout", methods=["POST"])
@@ -70,7 +78,8 @@ def me():
 
 @auth_bp.route("/csrf-token", methods=["GET"])
 def csrf_token():
-    """Return a CSRF token for the frontend to send on mutating requests."""
-    from flask_wtf.csrf import generate_csrf
-
-    return jsonify({"csrf_token": generate_csrf()}), 200
+    """
+    Return a CSRF token in JSON for the SPA to store in memory and send as
+    X-CSRFToken. Does not rely on the browser reading cross-site cookies.
+    """
+    return jsonify({"csrf_token": create_csrf_token()}), 200

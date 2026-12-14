@@ -1,23 +1,51 @@
 /**
- * Shared fetch wrapper: credentials + CSRF token.
- * Handles 401 → redirect to login, 403 → permission error.
+ * Shared fetch wrapper: credentials + in-memory CSRF + Bearer access token.
+ * Cross-origin Render deploys cannot rely on reading API cookies from the SPA origin.
  */
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
+const ACCESS_TOKEN_KEY = 'rw_access_token';
 
 let csrfToken = null;
+let accessToken = null;
+
+try {
+  accessToken = sessionStorage.getItem(ACCESS_TOKEN_KEY) || null;
+} catch {
+  accessToken = null;
+}
 
 export async function fetchCsrf() {
   const res = await fetch(`${API_BASE}/api/csrf-token`, { credentials: 'include' });
-  if (res.ok) {
-    const data = await res.json();
-    csrfToken = data.csrf_token;
+  if (!res.ok) {
+    csrfToken = null;
+    return null;
   }
+  const data = await res.json();
+  csrfToken = data.csrf_token || null;
   return csrfToken;
 }
 
 export function getCsrfToken() {
   return csrfToken;
+}
+
+export function setAccessToken(token) {
+  accessToken = token || null;
+  try {
+    if (accessToken) sessionStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
+    else sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+export function getAccessToken() {
+  return accessToken;
+}
+
+export function clearAccessToken() {
+  setAccessToken(null);
 }
 
 export class ApiError extends Error {
@@ -32,12 +60,16 @@ export async function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const headers = { ...(options.headers || {}) };
 
-  // Attach CSRF on state-changing requests (always refresh token for login/register)
+  // Stateless CSRF: token from JSON body stored in JS — never read from document.cookie
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
     const needsFreshCsrf =
       !csrfToken || path.includes('/login') || path.includes('/register');
     if (needsFreshCsrf) await fetchCsrf();
     if (csrfToken) headers['X-CSRFToken'] = csrfToken;
+  }
+
+  if (accessToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${accessToken}`;
   }
 
   // JSON body (skip for FormData)
@@ -62,8 +94,6 @@ export async function api(path, options = {}) {
 
   if (res.status === 401) {
     const data = await res.json().catch(() => ({}));
-    // /api/me is a session probe — AuthContext handles it. Never hard-reload
-    // on auth pages or we'd loop: 401 → /login → remount → /api/me → 401…
     const isSessionProbe =
       path.includes('/me') ||
       path.includes('/login') ||
@@ -71,6 +101,7 @@ export async function api(path, options = {}) {
       path.includes('/csrf');
     const onAuthPage = ['/login', '/signup', '/'].includes(window.location.pathname);
     if (!isSessionProbe && !onAuthPage) {
+      clearAccessToken();
       window.location.assign('/login');
     }
     throw new ApiError(data.error || 'Authentication required', 401, data);
@@ -96,6 +127,12 @@ export async function api(path, options = {}) {
         : 'Request failed';
     throw new ApiError(data.error || fallback, res.status, data);
   }
+
+  // Persist Bearer token from auth responses (login / register)
+  if (data.access_token) {
+    setAccessToken(data.access_token);
+  }
+
   return data;
 }
 
