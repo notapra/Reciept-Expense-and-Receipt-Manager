@@ -122,6 +122,8 @@ def summary(org_id):
         else:
             cat["total_cents"] += amount
             cat["count"] += 1
+            if not cat["tax_line_label"] and tax_line:
+                cat["tax_line_label"] = tax_line
 
         v_key = vendor_name or "Unassigned"
         vendor = vendor_agg.get(v_key)
@@ -183,17 +185,17 @@ def summary(org_id):
 def export_csv(org_id):
     """APPROVED, non-deleted expenses for the year, grouped by category."""
     year = request.args.get("year", type=int) or date.today().year
+    business_only = (request.args.get("business_only") or "").strip().lower() in TRUTHY_FLAGS
 
-    expenses = (
-        Expense.query.filter(
-            Expense.org_id == org_id,
-            Expense.deleted_at.is_(None),
-            Expense.status == "approved",
-            extract("year", Expense.date) == year,
-        )
-        .order_by(Expense.category_id, Expense.date)
-        .all()
+    q = Expense.query.filter(
+        Expense.org_id == org_id,
+        Expense.deleted_at.is_(None),
+        Expense.status == "approved",
+        extract("year", Expense.date) == year,
     )
+    if business_only:
+        q = q.filter(Expense.is_personal.is_(False))
+    expenses = q.order_by(Expense.category_id, Expense.date).all()
 
     output = io.StringIO()
     writer = csv.writer(output)

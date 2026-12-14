@@ -287,3 +287,18 @@ def test_summary_employee_scoping(client):
     ]
     assert [c["category"] for c in data["by_category"]] == ["Meals", "Uncategorized"]
     assert [v["vendor"] for v in data["top_vendors"]] == ["Uber", "Unassigned"]
+
+
+def test_export_csv_business_only_filter(client):
+    org_id = client.application.config["TEST_ORG_ID"]
+    _login(client, "owner@test.com")
+
+    all_csv = client.get(f"/api/orgs/{org_id}/export.csv?year=2025").get_data(as_text=True)
+    assert "Delta" in all_csv
+    assert "Uncategorized" in all_csv
+
+    biz_csv = client.get(
+        f"/api/orgs/{org_id}/export.csv?year=2025&business_only=true"
+    ).get_data(as_text=True)
+    assert "Delta" in biz_csv
+    assert "Uncategorized" not in biz_csv

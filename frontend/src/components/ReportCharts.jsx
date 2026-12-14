@@ -128,12 +128,17 @@ export function KpiStrip({ totals, byMonth }) {
 export function MonthlyTrendChart({ byMonth }) {
   const [mode, setMode] = useState('stacked');
   const [hover, setHover] = useState(null);
+  const [prevData, setPrevData] = useState(byMonth);
+  if (prevData !== byMonth) {
+    setPrevData(byMonth);
+    if (hover !== null) setHover(null);
+  }
   const gradId = `tr-${useId().replace(/:/g, '')}`;
   const months = normalizeMonths(byMonth);
   const yearTotal = months.reduce((s, m) => s + m.total, 0);
   if (yearTotal <= 0) return <Card full title="Monthly Spend Flow" sub="Monthly approval mix and annual velocity" empty="No monthly expense data recorded for this year yet." />;
 
-  const [W, H, padL, padR, padT, padB] = [760, 250, 54, mode === 'trend' ? 54 : 20, 18, 30];
+  const [W, H, padL, padR, padT, padB] = [760, 250, 58, mode === 'trend' ? 58 : 20, 18, 30];
   const [plotW, plotH, baseY] = [W - padL - padR, H - padT - padB, H - padB];
   const [yMax, cumMax, avgMonth] = [niceMax(Math.max(...months.map((m) => m.total), 100)), niceMax(yearTotal), yearTotal / 12];
   const [yOf, yCum] = [(v) => baseY - (v / yMax) * plotH, (v) => baseY - (v / cumMax) * plotH];
@@ -144,9 +149,12 @@ export function MonthlyTrendChart({ byMonth }) {
   const trendLine = smoothPath(trendPts);
   const hovered = hover !== null ? months[hover] : null;
   const tipPct = hover !== null ? (cx(hover) / W) * 100 : 50;
-  const tipPos = hover !== null && hover < 3 ? { left: `${Math.max(2, tipPct)}%`, transform: 'translateX(0)' }
-    : hover !== null && hover > 8 ? { left: `${Math.min(98, tipPct)}%`, transform: 'translateX(-100%)' }
-      : { left: `${tipPct}%`, transform: 'translateX(-50%)' };
+  const tipPos = hover !== null && hover < 6
+    ? { left: `calc(${tipPct}% + 16px)`, transform: 'translateX(0)' }
+    : { left: `calc(${tipPct}% - 16px)`, transform: 'translateX(-100%)' };
+  const avgLabel = `Avg ${fmtCompact(avgMonth)}`;
+  const avgW = avgLabel.length * 6.2 + 12;
+  const avgY = Math.max(padT + 14, yOf(avgMonth) - 6);
 
   const tabs = (
     <div className="seg-tabs" role="tablist" aria-label="Chart mode">
@@ -170,14 +178,16 @@ export function MonthlyTrendChart({ byMonth }) {
           {mode === 'trend' && [0, 0.5, 1].map((t) => <text key={t} x={W - padR + 8} y={yCum(cumMax * t) + 3.5} fontSize="10" fill="#5a6e6a">{fmtCompact(cumMax * t)}</text>)}
           {hover !== null && <rect x={padL + hover * colW} y={padT} width={colW} height={plotH} rx="6" fill="rgba(13,122,108,0.07)" />}
           <line x1={padL} y1={yOf(avgMonth)} x2={W - padR} y2={yOf(avgMonth)} stroke="#0d7a6c" strokeOpacity="0.55" strokeDasharray="5 4" strokeWidth="1.25" />
-          <text x={W - padR - 4} y={Math.max(padT + 10, yOf(avgMonth) - 5)} textAnchor="end" fontSize="10" fontWeight="600" fill="#0d7a6c">Avg {fmtCompact(avgMonth)}</text>
 
           {mode === 'stacked' ? months.map((m, i) => {
             const x = cx(i) - barW / 2;
             const segs = [['approved', m.approved], ['pending', m.pending], ['rejected', m.rejected]].filter(([, v]) => v > 0);
             const { rects } = segs.reduce((acc, [k, v], idx) => {
               const y = Math.max(padT, acc.cur - Math.max(1.5, (v / yMax) * plotH));
-              return { cur: y, rects: [...acc.rects, { k, y, h: acc.cur - y, color: STATUS[k], top: idx === segs.length - 1 }] };
+              const h = acc.cur - y;
+              return h > 0
+                ? { cur: y, rects: [...acc.rects, { k, y, h, color: STATUS[k], top: idx === segs.length - 1 }] }
+                : acc;
             }, { cur: baseY, rects: [] });
             return (
               <g key={m.month} style={{ opacity: hover !== null && hover !== i ? 0.55 : 1, transition: 'opacity 140ms ease' }}>
@@ -199,10 +209,15 @@ export function MonthlyTrendChart({ byMonth }) {
             </>
           )}
 
+          <g style={{ pointerEvents: 'none' }}>
+            <rect x={W - padR - avgW - 2} y={avgY - 11} width={avgW} height="15" rx="4" fill="rgba(255,255,255,0.92)" stroke="#c5dfda" strokeWidth="1" />
+            <text x={W - padR - 8} y={avgY} textAnchor="end" fontSize="9.5" fontWeight="600" fill="#0d7a6c">{avgLabel}</text>
+          </g>
+
           {months.map((m, i) => (
             <g key={m.month}>
               <text x={cx(i)} y={H - 8} textAnchor="middle" fontSize="11" fontWeight={hover === i ? '700' : '500'} fill={hover === i ? '#132a26' : '#5a6e6a'}>{m.label}</text>
-              <rect x={padL + i * colW} y={padT} width={colW} height={plotH + padB} fill="transparent" tabIndex={0} style={{ cursor: 'pointer', outline: 'none' }} onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)} onClick={() => setHover((h) => (h === i ? null : i))} />
+              <rect x={padL + i * colW} y={padT} width={colW} height={plotH + padB} fill="transparent" tabIndex={0} style={{ cursor: 'pointer', outline: 'none' }} onMouseEnter={() => setHover(i)} onFocus={() => setHover(i)} onBlur={() => setHover(null)} onClick={() => setHover(i)} />
             </g>
           ))}
         </svg>

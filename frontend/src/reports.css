@@ -158,13 +158,13 @@
 /* Category donut chart */
 .donut-layout { display: grid; grid-template-columns: minmax(170px, 204px) 1fr; gap: 1.2rem; align-items: center; }
 .donut-wrap { position: relative; display: grid; place-items: center; width: 100%; max-width: 204px; margin: 0 auto; }
-.donut-legend { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; max-height: 250px; overflow-y: auto; }
+.donut-legend { display: flex; flex-direction: column; gap: 0.18rem; min-width: 0; max-height: 360px; overflow-y: auto; }
 .donut-row {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   width: 100%;
-  padding: 0.4rem 0.55rem;
+  padding: 0.34rem 0.5rem;
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
@@ -217,6 +217,8 @@
   .reports-toolbar { padding: 0.65rem; gap: 0.5rem; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .donut-layout { grid-template-columns: 1fr; }
-  .quarter-bars { gap: 0.5rem; }
+  .quarter-bars { gap: 0.45rem; }
+  .q-val { font-size: 0.7rem; }
   .chart-card { padding: 1rem; }
+  .chart-tooltip { position: static; transform: none !important; margin-top: 0.5rem; }
 }

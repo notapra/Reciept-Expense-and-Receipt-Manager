@@ -17,6 +17,7 @@ const [MIN_YEAR, MAX_YEAR] = [2000, 2100];
 export default function Reports() {
   const { currentOrg, canExport } = useAuth();
   const [year, setYear] = useState(() => new Date().getFullYear());
+  const [yearInput, setYearInput] = useState(() => String(new Date().getFullYear()));
   const [status, setStatus] = useState('all');
   const [businessOnly, setBusinessOnly] = useState(false);
   const [showTables, setShowTables] = useState(false);
@@ -53,11 +54,13 @@ export default function Reports() {
     setError('');
     setExporting(true);
     try {
-      const blob = await api(`/api/orgs/${currentOrg.id}/export.csv?year=${year}`);
+      const params = new URLSearchParams({ year: String(year) });
+      if (businessOnly) params.set('business_only', 'true');
+      const blob = await api(`/api/orgs/${currentOrg.id}/export.csv?${params}`);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `expenses_${year}.csv`;
+      a.download = `expenses_${year}${businessOnly ? '_business' : ''}.csv`;
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
@@ -68,6 +71,11 @@ export default function Reports() {
   };
 
   const clampYear = (v) => Math.min(MAX_YEAR, Math.max(MIN_YEAR, v || new Date().getFullYear()));
+  const commitYear = (v) => {
+    const next = clampYear(Number.parseInt(v, 10) || year);
+    setYear(next);
+    setYearInput(String(next));
+  };
   const toggleCategory = (cat) => setSelectedCat((prev) => (prev === cat ? null : cat));
 
   const categories = summary?.by_category || [];
@@ -75,7 +83,8 @@ export default function Reports() {
   const activeMonths = (summary?.by_month || [])
     .filter((m) => (m.total_cents || 0) > 0 || (m.count || 0) > 0)
     .sort((a, b) => a.month - b.month);
-  const subtitle = [currentOrg?.name, year, status !== 'all' && status, businessOnly && 'Business only']
+  const statusLabel = status !== 'all' ? status[0].toUpperCase() + status.slice(1) : '';
+  const subtitle = [currentOrg?.name, year, statusLabel, businessOnly && 'Business only']
     .filter(Boolean)
     .join(' · ');
 
@@ -95,17 +104,25 @@ export default function Reports() {
       {/* Filter & export toolbar */}
       <div className="reports-toolbar">
         <div className="year-stepper" role="group" aria-label="Report year">
-          <button type="button" onClick={() => setYear((y) => clampYear(y - 1))} disabled={year <= MIN_YEAR} aria-label="Previous year">◀</button>
+          <button type="button" onClick={() => commitYear(year - 1)} disabled={year <= MIN_YEAR} aria-label="Previous year">◀</button>
           <input
-            type="number"
-            value={year}
-            min={MIN_YEAR}
-            max={MAX_YEAR}
+            type="text"
+            inputMode="numeric"
+            value={yearInput}
+            maxLength={4}
             aria-label="Year"
-            onChange={(e) => { const n = Number.parseInt(e.target.value, 10); if (!Number.isNaN(n)) setYear(n); }}
-            onBlur={() => setYear((y) => clampYear(y))}
+            onChange={(e) => {
+              const raw = e.target.value.replace(/\D/g, '').slice(0, 4);
+              setYearInput(raw);
+              if (raw.length === 4) {
+                const n = Number.parseInt(raw, 10);
+                if (n >= MIN_YEAR && n <= MAX_YEAR) setYear(n);
+              }
+            }}
+            onBlur={() => commitYear(yearInput)}
+            onKeyDown={(e) => { if (e.key === 'Enter') commitYear(yearInput); }}
           />
-          <button type="button" onClick={() => setYear((y) => clampYear(y + 1))} disabled={year >= MAX_YEAR} aria-label="Next year">▶</button>
+          <button type="button" onClick={() => commitYear(year + 1)} disabled={year >= MAX_YEAR} aria-label="Next year">▶</button>
         </div>
 
         <div className="pill-group" role="group" aria-label="Status scope">
