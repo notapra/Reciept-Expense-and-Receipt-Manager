@@ -10,8 +10,7 @@ socketio = SocketIO()
 
 
 def init_socketio(app):
-    # Default to threading — eventlet can fail on Python 3.13 / Windows.
-    # On Linux production with gunicorn+eventlet, set SOCKETIO_ASYNC_MODE=eventlet
+    # Default to threading — eventlet + SQLAlchemy often deadlocks under gunicorn.
     mode = os.environ.get("SOCKETIO_ASYNC_MODE", "threading")
     socketio.init_app(
         app,

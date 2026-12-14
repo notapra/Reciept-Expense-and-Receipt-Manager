@@ -12,7 +12,8 @@ services:
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: SOCKETIO_ASYNC_MODE=eventlet gunicorn --worker-class eventlet -w 1 --bind 0.0.0.0:$PORT app:app
+    # gthread avoids eventlet + SQLAlchemy lock collisions (RuntimeError: cannot notify on un-acquired lock)
+    startCommand: gunicorn --worker-class gthread --threads 4 -w 2 --bind 0.0.0.0:$PORT app:app
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
@@ -20,7 +21,7 @@ services:
       - key: DEBUG
         value: "False"
       - key: SOCKETIO_ASYNC_MODE
-        value: eventlet
+        value: threading
       - key: SECRET_KEY
         generateValue: true
       - key: DATABASE_URL

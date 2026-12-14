@@ -63,11 +63,19 @@ def create_app(test_config=None):
     cookie_samesite = "None" if cross_site else "Lax"
     cookie_secure = bool(cross_site)
 
+    # eventlet greenlets break SQLAlchemy's threading locks unless NullPool is used
+    engine_options = {}
+    if os.environ.get("SOCKETIO_ASYNC_MODE", "threading") == "eventlet":
+        from sqlalchemy.pool import NullPool
+
+        engine_options["poolclass"] = NullPool
+
     app.config.update(
         SECRET_KEY=secret,
         DEBUG=debug if test_config is None else False,
         SQLALCHEMY_DATABASE_URI=database_url or default_db,
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS=engine_options,
         FRONTEND_ORIGIN=frontend_origin,
         UPLOAD_FOLDER=os.path.join(basedir, os.environ.get("UPLOAD_FOLDER", "uploads")),
         MAX_CONTENT_LENGTH=5 * 1024 * 1024,

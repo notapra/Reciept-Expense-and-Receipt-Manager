@@ -106,7 +106,7 @@ Demo password: `DemoPass123!` (see table above).
 **Notes for a class demo**
 - Never put `GEMINI_API_KEY` in git; only in Render env.
 - Free-tier disk is ephemeral — uploaded receipt images can disappear on redeploy (scan/autofill still works).
-- Socket.IO uses WebSockets/long-polling via eventlet; free Render instances may sleep when idle (first request can be slow).
+- API runs gunicorn `gthread` (not eventlet) so SQLAlchemy login queries stay stable; Socket.IO uses threading/long-polling. Free Render instances may sleep when idle (first request can be slow).
 
 ---
 
