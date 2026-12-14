@@ -32,9 +32,11 @@ export async function api(path, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const headers = { ...(options.headers || {}) };
 
-  // Attach CSRF on state-changing requests
+  // Attach CSRF on state-changing requests (always refresh token for login/register)
   if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-    if (!csrfToken) await fetchCsrf();
+    const needsFreshCsrf =
+      !csrfToken || path.includes('/login') || path.includes('/register');
+    if (needsFreshCsrf) await fetchCsrf();
     if (csrfToken) headers['X-CSRFToken'] = csrfToken;
   }
 

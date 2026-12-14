@@ -38,7 +38,15 @@ def create_app(test_config=None):
     # --- Config ---
     secret = os.environ.get("SECRET_KEY", "dev-only-change-me")
     debug = os.environ.get("DEBUG", "False").lower() in ("1", "true", "yes")
-    frontend_origin = os.environ.get("FRONTEND_ORIGIN", "http://localhost:5173")
+    # Cross-site cookies required when UI and API are on different hosts (Render).
+    cross_site = (
+        os.environ.get("RENDER", "").lower() in ("1", "true", "yes")
+        or os.environ.get("FORCE_HTTPS_COOKIES", "").lower() in ("1", "true", "yes")
+        or not debug
+    )
+    frontend_origin = (
+        os.environ.get("FRONTEND_ORIGIN", "http://localhost:5173") or ""
+    ).rstrip("/")
     database_url = os.environ.get("DATABASE_URL")
 
     # Render/Heroku give postgres:// or postgresql:// — use psycopg3 driver
@@ -50,6 +58,10 @@ def create_app(test_config=None):
 
     basedir = os.path.abspath(os.path.dirname(__file__))
     default_db = "sqlite:///" + os.path.join(basedir, "receiptwise.db")
+
+    # Lax for local same-origin proxy; None+Secure for cross-origin HTTPS (Render).
+    cookie_samesite = "None" if cross_site else "Lax"
+    cookie_secure = bool(cross_site)
 
     app.config.update(
         SECRET_KEY=secret,
@@ -63,17 +75,26 @@ def create_app(test_config=None):
             seconds=int(os.environ.get("PERMANENT_SESSION_LIFETIME", 28800))
         ),
         SESSION_COOKIE_HTTPONLY=True,
-        # Lax works for same-site local proxy; None is required for
-        # cross-origin credentialed calls (e.g. Render static → API).
-        SESSION_COOKIE_SAMESITE="Lax" if debug else "None",
-        SESSION_COOKIE_SECURE=not debug,  # Secure in production
+        SESSION_COOKIE_SAMESITE=cookie_samesite,
+        SESSION_COOKIE_SECURE=cookie_secure,
+        REMEMBER_COOKIE_HTTPONLY=True,
+        REMEMBER_COOKIE_SAMESITE=cookie_samesite,
+        REMEMBER_COOKIE_SECURE=cookie_secure,
         WTF_CSRF_TIME_LIMIT=None,
         WTF_CSRF_HEADERS=["X-CSRFToken", "X-CSRF-Token"],
         WTF_CSRF_CHECK_DEFAULT=True,
+        # CSRF token lives in the session cookie; match SameSite/Secure for SPA cross-site.
+        WTF_CSRF_SSL_STRICT=cookie_secure,
     )
 
     if test_config:
         app.config.update(test_config)
+
+    # Trust Render/proxy HTTPS so Secure cookies and is_secure work correctly
+    if cross_site:
+        from werkzeug.middleware.proxy_fix import ProxyFix
+
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     # --- Extensions ---
     from models import db
@@ -81,7 +102,8 @@ def create_app(test_config=None):
 
     db.init_app(app)
     login_manager.init_app(app)
-    login_manager.session_protection = "strong"
+    # "strong" ties the session to client IP; proxies/load balancers break CSRF/login.
+    login_manager.session_protection = "basic" if cross_site else "strong"
     csrf.init_app(app)
     limiter.init_app(app)
 
@@ -91,6 +113,7 @@ def create_app(test_config=None):
         origins=[app.config["FRONTEND_ORIGIN"]],
         supports_credentials=True,
         allow_headers=["Content-Type", "X-CSRFToken", "X-CSRF-Token"],
+        expose_headers=["X-CSRFToken", "X-CSRF-Token"],
     )
 
     # Rate-limit login and register (replace registered view callables)
