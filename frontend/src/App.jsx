@@ -8,6 +8,8 @@ import Setup from './pages/Setup';
 import Dashboard from './pages/Dashboard';
 import Expenses from './pages/Expenses';
 import ExpenseDetail from './pages/ExpenseDetail';
+import ReceiptReview from './pages/ReceiptReview';
+import ReceiptDetail from './pages/ReceiptDetail';
 import Approvals from './pages/Approvals';
 import Members from './pages/Members';
 import Categories from './pages/Categories';
@@ -49,7 +51,9 @@ function AppRoutes() {
       >
         <Route index element={<Dashboard />} />
         <Route path="expenses" element={<Expenses />} />
+        <Route path="expenses/receipt-review" element={<ReceiptReview />} />
         <Route path="expenses/:id" element={<ExpenseDetail />} />
+        <Route path="receipts/:id" element={<ReceiptDetail />} />
         <Route path="approvals" element={<Approvals />} />
         <Route path="members" element={<Members />} />
         <Route path="categories" element={<Categories />} />

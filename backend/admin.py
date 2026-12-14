@@ -4,7 +4,7 @@ from flask_admin import Admin, AdminIndexView, expose
 from flask_admin.contrib.sqla import ModelView
 from flask_login import current_user
 
-from models import Category, Expense, Membership, Organization, User, db
+from models import Category, Expense, Membership, Organization, Receipt, User, db
 
 
 class SecureAdminIndexView(AdminIndexView):
@@ -49,10 +49,18 @@ class CategoryAdmin(SecureModelView):
 
 class ExpenseAdmin(SecureModelView):
     column_list = [
-        "id", "org_id", "submitted_by", "amount_cents", "date",
+        "id", "org_id", "submitted_by", "receipt_id", "amount_cents", "date",
         "status", "is_personal", "created_at", "deleted_at",
     ]
     column_filters = ["status", "org_id"]
+
+
+class ReceiptAdmin(SecureModelView):
+    column_list = [
+        "id", "org_id", "submitted_by", "vendor_id", "date",
+        "tax_total_cents", "created_at",
+    ]
+    column_filters = ["org_id"]
 
 
 def init_admin(app):
@@ -67,5 +75,6 @@ def init_admin(app):
     admin.add_view(OrgAdmin(Organization, db.session))
     admin.add_view(MembershipAdmin(Membership, db.session))
     admin.add_view(CategoryAdmin(Category, db.session))
+    admin.add_view(ReceiptAdmin(Receipt, db.session))
     admin.add_view(ExpenseAdmin(Expense, db.session))
     return admin

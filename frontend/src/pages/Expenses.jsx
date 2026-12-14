@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api, formatMoney } from '../api';
 import { useAuth } from '../context/AuthContext';
 import StatusBadge from '../components/StatusBadge';
@@ -10,12 +10,56 @@ const emptyForm = {
   vendor: '',
   category_id: '',
   notes: '',
-  // '' = unselected (after scan null); 'personal' | 'business'
   classification: '',
 };
 
+function fileToDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Shrink large phone photos before upload — big latency win for Gemini. */
+async function compressReceiptForScan(file) {
+  if (!file || !file.type.startsWith('image/')) return file;
+
+  const dataUrl = await fileToDataUrl(file);
+  const img = await new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = reject;
+    el.src = dataUrl;
+  });
+
+  const maxEdge = 1280;
+  const scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+
+  // Already small enough and reasonably sized — skip re-encode
+  if (scale === 1 && file.size < 400_000) return file;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const blob = await new Promise((resolve) => {
+    canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.72);
+  });
+  if (!blob) return file;
+
+  const base = (file.name || 'receipt').replace(/\.[^.]+$/, '');
+  return new File([blob], `${base}.jpg`, { type: 'image/jpeg' });
+}
+
 export default function Expenses() {
   const { currentOrg, canWrite } = useAuth();
+  const navigate = useNavigate();
   const [expenses, setExpenses] = useState([]);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
@@ -31,7 +75,6 @@ export default function Expenses() {
   const [image, setImage] = useState(null);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
-  const [scanNote, setScanNote] = useState('');
 
   const load = useCallback(async () => {
     if (!currentOrg) return;
@@ -80,7 +123,6 @@ export default function Expenses() {
       fd.append('vendor', form.vendor);
       if (form.category_id) fd.append('category_id', form.category_id);
       if (form.notes) fd.append('notes', form.notes);
-      // Unselected classification → treat as business (false) only at submit time
       fd.append('is_personal', form.classification === 'personal' ? 'true' : 'false');
       if (image) fd.append('image', image);
 
@@ -88,7 +130,6 @@ export default function Expenses() {
       setShowModal(false);
       setForm(emptyForm);
       setImage(null);
-      setScanNote('');
       setPage(1);
       await load();
     } catch (err) {
@@ -100,62 +141,43 @@ export default function Expenses() {
 
   const onReceiptSelected = async (file) => {
     setImage(file || null);
-    setScanNote('');
     if (!file || !currentOrg) return;
 
     setScanning(true);
     setError('');
     try {
+      // Compress first so upload + Gemini see a smaller image
+      const scanFile = await compressReceiptForScan(file);
+
+      // Build review image payload in parallel with the API call
+      const imageMetaPromise = (async () => {
+        const dataUrl = await fileToDataUrl(scanFile);
+        return {
+          name: scanFile.name,
+          type: scanFile.type,
+          dataUrl,
+        };
+      })();
+
       const fd = new FormData();
-      fd.append('image', file);
-      const data = await api(`/api/orgs/${currentOrg.id}/expenses/scan-receipt`, {
-        method: 'POST',
-        body: fd,
-      });
+      fd.append('image', scanFile);
+      const [scan, imageMeta] = await Promise.all([
+        api(`/api/orgs/${currentOrg.id}/expenses/scan-receipt`, {
+          method: 'POST',
+          body: fd,
+        }),
+        imageMetaPromise,
+      ]);
 
-      // Map null → "" so controlled inputs stay blank and fully editable (no lock after scan).
-      let classification = '';
-      if (data.classification === 'personal' || data.classification === 'business') {
-        classification = data.classification;
-      } else if (data.is_personal === true) {
-        classification = 'personal';
-      } else if (data.is_personal === false) {
-        classification = 'business';
-      }
+      const payload = { scan, imageMeta };
+      sessionStorage.setItem('rw_receipt_review', JSON.stringify(payload));
 
-      const next = {
-        amount:
-          data.amount != null && data.amount !== ''
-            ? String(Number(data.amount).toFixed(2))
-            : '',
-        date: data.date ? String(data.date) : '',
-        vendor: data.vendor ? String(data.vendor) : '',
-        notes: data.notes ? String(data.notes) : '',
-        category_id:
-          data.category_id != null && data.category_id !== ''
-            ? String(data.category_id)
-            : '',
-        classification,
-      };
-      setForm(next);
-
-      const blank = [];
-      if (!next.amount) blank.push('amount');
-      if (!next.date) blank.push('date');
-      if (!next.vendor) blank.push('vendor');
-      if (!next.category_id) blank.push('category');
-      if (!next.notes) blank.push('notes');
-      if (!next.classification) blank.push('Personal/Business');
-
-      const conf = data.confidence || 'low';
-      setScanNote(
-        blank.length
-          ? `Receipt scanned (${conf} confidence). Left blank for you to fill: ${blank.join(', ')}.`
-          : `Receipt scanned (${conf} confidence). Review fields before submitting.`
-      );
+      setShowModal(false);
+      setForm(emptyForm);
+      setImage(null);
+      navigate('/app/expenses/receipt-review', { state: payload });
     } catch (err) {
-      setScanNote('');
-      setError(err.message || 'Could not scan receipt — enter details manually.');
+      setError(err.message || 'Could not scan receipt — enter details manually or try again.');
     } finally {
       setScanning(false);
     }
@@ -164,7 +186,6 @@ export default function Expenses() {
   const openModal = () => {
     setForm(emptyForm);
     setImage(null);
-    setScanNote('');
     setError('');
     setShowModal(true);
   };
@@ -217,16 +238,32 @@ export default function Expenses() {
               </tr>
             </thead>
             <tbody>
-              {expenses.map((e) => (
-                <tr key={e.id}>
-                  <td><Link to={`/app/expenses/${e.id}`}>{e.date}</Link></td>
-                  <td>{e.vendor_name || '—'}</td>
-                  <td>{e.category_name || '—'}</td>
-                  <td>{formatMoney(e.amount_cents)}</td>
-                  <td><StatusBadge status={e.status} /></td>
-                  <td>{e.submitter_email}</td>
-                </tr>
-              ))}
+              {expenses.map((e) => {
+                const isReceipt = e.type === 'receipt';
+                const href = isReceipt ? `/app/receipts/${e.id}` : `/app/expenses/${e.id}`;
+                const vendorLabel = e.vendor_name || (isReceipt ? 'Receipt' : '—');
+                return (
+                  <tr key={`${e.type || 'expense'}-${e.id}`}>
+                    <td><Link to={href}>{e.date}</Link></td>
+                    <td>
+                      <Link to={href} className="vendor-link">
+                        {vendorLabel}
+                        {isReceipt ? (
+                          <span className="muted"> · {e.item_count} items</span>
+                        ) : null}
+                      </Link>
+                    </td>
+                    <td>
+                      {isReceipt
+                        ? 'Multiple'
+                        : (e.category_name || '—')}
+                    </td>
+                    <td>{formatMoney(e.amount_cents)}</td>
+                    <td><StatusBadge status={e.status} /></td>
+                    <td>{e.submitter_email}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
           <div className="pagination">
@@ -242,7 +279,7 @@ export default function Expenses() {
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Add Expense</h3>
             <p className="muted" style={{ marginTop: 0 }}>
-              Upload a receipt first to autofill fields with Gemini Vision. You can edit anything before submitting.
+              Upload a receipt to extract line items for review, or enter a single expense manually.
             </p>
             <form onSubmit={submitExpense}>
               <label>
@@ -254,8 +291,12 @@ export default function Expenses() {
                   onChange={(e) => onReceiptSelected(e.target.files?.[0] || null)}
                 />
               </label>
-              {scanning && <div className="loading">Scanning receipt with Gemini…</div>}
-              {scanNote && <div className="alert alert-ok">{scanNote}</div>}
+              {scanning && (
+                <div className="loading">Scanning receipt with Gemini — opening item review…</div>
+              )}
+
+              <hr className="modal-divider" />
+              <p className="muted">Or enter one expense manually:</p>
 
               <label>
                 Amount (USD)

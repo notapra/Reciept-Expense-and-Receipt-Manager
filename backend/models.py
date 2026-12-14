@@ -140,12 +140,81 @@ class Vendor(db.Model):
         return {"id": self.id, "org_id": self.org_id, "name": self.name}
 
 
+class Receipt(db.Model):
+    """One scanned/manual receipt that owns many line-item expenses."""
+
+    __tablename__ = "receipts"
+    __table_args__ = (db.Index("ix_receipt_org_date", "org_id", "date"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    org_id = db.Column(db.Integer, db.ForeignKey("organizations.id"), nullable=False)
+    submitted_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    vendor_id = db.Column(db.Integer, db.ForeignKey("vendors.id"), nullable=True)
+    date = db.Column(db.Date, nullable=False)
+    image_filename = db.Column(db.String(255), nullable=True)
+    tax_total_cents = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+    org = db.relationship("Organization")
+    submitter = db.relationship("User", foreign_keys=[submitted_by])
+    vendor = db.relationship("Vendor")
+    items = db.relationship(
+        "Expense",
+        back_populates="receipt",
+        lazy="dynamic",
+        foreign_keys="Expense.receipt_id",
+    )
+
+    def active_items(self):
+        return (
+            self.items.filter(Expense.deleted_at.is_(None))
+            .order_by(Expense.id.asc())
+            .all()
+        )
+
+    def to_dict(self, include_items=False):
+        items = self.active_items()
+        total = sum(i.amount_cents for i in items)
+        statuses = {i.status for i in items}
+        if not statuses:
+            status = "pending"
+        elif statuses == {"approved"}:
+            status = "approved"
+        elif statuses == {"rejected"}:
+            status = "rejected"
+        elif "pending" in statuses:
+            status = "pending"
+        else:
+            status = "mixed"
+
+        data = {
+            "id": self.id,
+            "org_id": self.org_id,
+            "submitted_by": self.submitted_by,
+            "submitter_email": self.submitter.email if self.submitter else None,
+            "vendor_id": self.vendor_id,
+            "vendor_name": self.vendor.name if self.vendor else None,
+            "date": self.date.isoformat() if self.date else None,
+            "tax_total_cents": self.tax_total_cents,
+            "amount_cents": total,
+            "item_count": len(items),
+            "status": status,
+            "has_image": bool(self.image_filename),
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "type": "receipt",
+        }
+        if include_items:
+            data["items"] = [i.to_dict() for i in items]
+        return data
+
+
 class Expense(db.Model):
     __tablename__ = "expenses"
     __table_args__ = (
         db.Index("ix_expense_org_date", "org_id", "date"),
         db.Index("ix_expense_org_status", "org_id", "status"),
         db.Index("ix_expense_submitted_by", "submitted_by"),
+        db.Index("ix_expense_receipt", "receipt_id"),
     )
 
     id = db.Column(db.Integer, primary_key=True)
@@ -153,6 +222,7 @@ class Expense(db.Model):
     submitted_by = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     vendor_id = db.Column(db.Integer, db.ForeignKey("vendors.id"), nullable=True)
     category_id = db.Column(db.Integer, db.ForeignKey("categories.id"), nullable=True)
+    receipt_id = db.Column(db.Integer, db.ForeignKey("receipts.id"), nullable=True)
     amount_cents = db.Column(db.Integer, nullable=False)  # never Float
     date = db.Column(db.Date, nullable=False)
     notes = db.Column(db.Text, nullable=True)
@@ -168,6 +238,11 @@ class Expense(db.Model):
     submitter = db.relationship("User", foreign_keys=[submitted_by])
     vendor = db.relationship("Vendor")
     category = db.relationship("Category")
+    receipt = db.relationship(
+        "Receipt",
+        back_populates="items",
+        foreign_keys=[receipt_id],
+    )
 
     def to_dict(self):
         return {
@@ -179,15 +254,20 @@ class Expense(db.Model):
             "vendor_name": self.vendor.name if self.vendor else None,
             "category_id": self.category_id,
             "category_name": self.category.name if self.category else None,
+            "receipt_id": self.receipt_id,
             "amount_cents": self.amount_cents,
             "date": self.date.isoformat() if self.date else None,
             "notes": self.notes,
             "status": self.status,
             "rejection_note": self.rejection_note,
             "is_personal": self.is_personal,
-            "has_image": bool(self.image_filename),
+            "has_image": bool(
+                self.image_filename
+                or (self.receipt.image_filename if self.receipt else None)
+            ),
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+            "type": "expense",
         }
 
 

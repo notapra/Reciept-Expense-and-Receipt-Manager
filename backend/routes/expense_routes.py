@@ -1,4 +1,5 @@
 """Expense CRUD, uploads, soft delete, approve/reject."""
+import json
 import os
 import uuid
 from datetime import date, datetime, timezone
@@ -8,7 +9,7 @@ from flask_login import current_user, login_required
 from werkzeug.utils import secure_filename
 
 from auth import require_membership, write_audit
-from models import Category, Expense, Vendor, db
+from models import Category, Expense, Receipt, Vendor, db
 
 expense_bp = Blueprint("expenses", __name__)
 
@@ -83,17 +84,13 @@ def _employee_owns(expense):
     return g.org_role != "employee" or expense.submitted_by == current_user.id
 
 
-@expense_bp.route("/orgs/<int:org_id>/expenses", methods=["GET"])
-@login_required
-@require_membership()
-def list_expenses(org_id):
+def _filtered_expenses_query(org_id):
+    """Shared filters for expense list / grouped feed."""
     q = Expense.query.filter_by(org_id=org_id).filter(Expense.deleted_at.is_(None))
 
-    # Employees automatically restricted to their own
     if g.org_role == "employee":
         q = q.filter_by(submitted_by=current_user.id)
 
-    # Filters
     start = request.args.get("start")
     end = request.args.get("end")
     category_id = request.args.get("category_id", type=int)
@@ -105,35 +102,91 @@ def list_expenses(org_id):
         try:
             q = q.filter(Expense.date >= date.fromisoformat(start))
         except ValueError:
-            return jsonify({"error": "Invalid start date"}), 400
+            raise ValueError("Invalid start date")
     if end:
         try:
             q = q.filter(Expense.date <= date.fromisoformat(end))
         except ValueError:
-            return jsonify({"error": "Invalid end date"}), 400
+            raise ValueError("Invalid end date")
     if category_id:
         q = q.filter_by(category_id=category_id)
     if vendor:
         q = q.join(Vendor).filter(Vendor.name.ilike(f"%{vendor}%"))
     if status:
         if status not in ("pending", "approved", "rejected"):
-            return jsonify({"error": "Invalid status"}), 400
+            raise ValueError("Invalid status")
         q = q.filter_by(status=status)
     if member_id and g.org_role != "employee":
         q = q.filter_by(submitted_by=member_id)
+    return q
+
+
+@expense_bp.route("/orgs/<int:org_id>/expenses", methods=["GET"])
+@login_required
+@require_membership()
+def list_expenses(org_id):
+    try:
+        q = _filtered_expenses_query(org_id)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
 
     page = max(1, request.args.get("page", 1, type=int) or 1)
     per_page = min(100, max(1, request.args.get("per_page", 20, type=int) or 20))
-
-    pagination = q.order_by(Expense.date.desc(), Expense.id.desc()).paginate(
-        page=page, per_page=per_page, error_out=False
+    group_by_receipt = str(request.args.get("group_by_receipt", "1")).lower() in (
+        "1",
+        "true",
+        "yes",
     )
+
+    if not group_by_receipt:
+        pagination = q.order_by(Expense.date.desc(), Expense.id.desc()).paginate(
+            page=page, per_page=per_page, error_out=False
+        )
+        return jsonify({
+            "expenses": [e.to_dict() for e in pagination.items],
+            "page": pagination.page,
+            "per_page": pagination.per_page,
+            "total": pagination.total,
+            "pages": pagination.pages,
+        }), 200
+
+    # Group line items under their receipt; keep manual expenses as standalone rows
+    expenses = q.order_by(Expense.date.desc(), Expense.id.desc()).all()
+    receipt_ids = {e.receipt_id for e in expenses if e.receipt_id}
+    receipts = {}
+    if receipt_ids:
+        for r in Receipt.query.filter(
+            Receipt.id.in_(receipt_ids), Receipt.org_id == org_id
+        ).all():
+            receipts[r.id] = r
+
+    feed = []
+    seen_receipts = set()
+    for e in expenses:
+        if e.receipt_id:
+            if e.receipt_id in seen_receipts:
+                continue
+            seen_receipts.add(e.receipt_id)
+            receipt = receipts.get(e.receipt_id)
+            if receipt:
+                feed.append(receipt.to_dict())
+            else:
+                feed.append(e.to_dict())
+        else:
+            feed.append(e.to_dict())
+
+    total = len(feed)
+    pages = max(1, (total + per_page - 1) // per_page) if total else 1
+    page = min(page, pages)
+    start_i = (page - 1) * per_page
+    slice_ = feed[start_i : start_i + per_page]
+
     return jsonify({
-        "expenses": [e.to_dict() for e in pagination.items],
-        "page": pagination.page,
-        "per_page": pagination.per_page,
-        "total": pagination.total,
-        "pages": pagination.pages,
+        "expenses": slice_,
+        "page": page,
+        "per_page": per_page,
+        "total": total,
+        "pages": pages,
     }), 200
 
 
@@ -142,8 +195,8 @@ def list_expenses(org_id):
 @require_membership(roles=["owner", "admin", "employee"])
 def scan_receipt(org_id):
     """
-    Gemini Vision: extract draft expense fields from a receipt image/PDF.
-    Does NOT create an expense — frontend autofills the form for user review.
+    Gemini Vision: extract receipt header + every line item.
+    Does NOT create expenses — frontend opens Receipt Item Review first.
     """
     file_storage = request.files.get("image") or request.files.get("receipt")
     if not file_storage or not file_storage.filename:
@@ -173,15 +226,177 @@ def scan_receipt(org_id):
         current_app.logger.exception("Receipt scan failed")
         return jsonify({"error": "Could not read receipt. Try again or enter details manually."}), 502
 
-    # Attach category_id when the model matched a known category name
-    category_id = None
+    # Attach category_id on each line item (and legacy top-level if present)
+    name_to_id = {c.name: c.id for c in cats}
+    for item in extracted.get("items") or []:
+        cat_name = item.get("category_name")
+        item["category_id"] = name_to_id.get(cat_name) if cat_name else None
+
     if extracted.get("category_name"):
-        cat = next((c for c in cats if c.name == extracted["category_name"]), None)
-        if cat:
-            category_id = cat.id
-    extracted["category_id"] = category_id
+        extracted["category_id"] = name_to_id.get(extracted["category_name"])
+    else:
+        extracted["category_id"] = None
 
     return jsonify(extracted), 200
+
+
+@expense_bp.route("/orgs/<int:org_id>/receipts", methods=["POST"])
+@login_required
+@require_membership(roles=["owner", "admin", "employee"])
+def create_receipt(org_id):
+    """
+    Create one Receipt + N line-item expenses from approved review rows.
+    multipart: vendor, date, optional image/tax_total, items=JSON array.
+    """
+    if request.content_type and "multipart/form-data" in request.content_type:
+        data = request.form
+        file_storage = request.files.get("image")
+    else:
+        data = request.get_json(silent=True) or {}
+        file_storage = None
+
+    date_str = data.get("date")
+    try:
+        exp_date = date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return jsonify({"error": "Valid date (YYYY-MM-DD) required"}), 400
+
+    raw_items = data.get("items")
+    if isinstance(raw_items, str):
+        try:
+            raw_items = json.loads(raw_items)
+        except json.JSONDecodeError:
+            return jsonify({"error": "items must be a JSON array"}), 400
+    if not isinstance(raw_items, list) or not raw_items:
+        return jsonify({"error": "At least one line item is required"}), 400
+
+    parsed_items = []
+    for i, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            return jsonify({"error": f"Item {i + 1} is invalid"}), 400
+        try:
+            amount_cents = int(raw.get("amount_cents"))
+        except (TypeError, ValueError):
+            return jsonify({"error": f"Item {i + 1}: amount_cents must be a positive integer"}), 400
+        if amount_cents <= 0:
+            return jsonify({"error": f"Item {i + 1}: amount_cents must be a positive integer"}), 400
+
+        category = None
+        category_id = raw.get("category_id")
+        if category_id not in (None, "", "null"):
+            try:
+                category_id = int(category_id)
+            except (TypeError, ValueError):
+                return jsonify({"error": f"Item {i + 1}: invalid category_id"}), 400
+            category = Category.query.filter_by(id=category_id, org_id=org_id).first()
+            if not category:
+                return jsonify({"error": f"Item {i + 1}: category not found"}), 400
+
+        is_personal = str(raw.get("is_personal", "false")).lower() in ("true", "1", "yes")
+        name = (raw.get("name") or raw.get("notes") or "Item").strip()[:200] or "Item"
+        parsed_items.append({
+            "amount_cents": amount_cents,
+            "category": category,
+            "is_personal": is_personal,
+            "name": name,
+        })
+
+    vendor = _get_or_create_vendor(org_id, data.get("vendor") or data.get("vendor_name") or "")
+
+    tax_total_cents = None
+    if data.get("tax_total_cents") not in (None, ""):
+        try:
+            tax_total_cents = int(data.get("tax_total_cents"))
+            if tax_total_cents < 0:
+                tax_total_cents = None
+        except (TypeError, ValueError):
+            tax_total_cents = None
+    elif data.get("tax_total") not in (None, ""):
+        try:
+            tax_total_cents = int(round(float(data.get("tax_total")) * 100))
+        except (TypeError, ValueError):
+            tax_total_cents = None
+
+    image_filename = None
+    if file_storage:
+        stored_name, err = _validate_upload(file_storage)
+        if err:
+            return err
+        if stored_name:
+            _save_upload(file_storage, stored_name)
+            image_filename = stored_name
+
+    receipt = Receipt(
+        org_id=org_id,
+        submitted_by=current_user.id,
+        vendor_id=vendor.id if vendor else None,
+        date=exp_date,
+        image_filename=image_filename,
+        tax_total_cents=tax_total_cents,
+    )
+    db.session.add(receipt)
+    db.session.flush()
+
+    created = []
+    for item in parsed_items:
+        expense = Expense(
+            org_id=org_id,
+            submitted_by=current_user.id,
+            vendor_id=vendor.id if vendor else None,
+            category_id=item["category"].id if item["category"] else None,
+            receipt_id=receipt.id,
+            amount_cents=item["amount_cents"],
+            date=exp_date,
+            notes=item["name"],
+            status="pending",
+            is_personal=item["is_personal"],
+            image_filename=None,
+        )
+        db.session.add(expense)
+        db.session.flush()
+        write_audit(org_id, current_user.id, "create", "expense", expense.id)
+        created.append(expense)
+
+    write_audit(org_id, current_user.id, "create", "receipt", receipt.id)
+    db.session.commit()
+
+    try:
+        from sockets import emit_expense_submitted
+
+        for expense in created:
+            emit_expense_submitted(org_id, expense)
+    except Exception:
+        pass
+
+    return jsonify(receipt.to_dict(include_items=True)), 201
+
+
+@expense_bp.route("/orgs/<int:org_id>/receipts/<int:receipt_id>", methods=["GET"])
+@login_required
+@require_membership()
+def get_receipt(org_id, receipt_id):
+    receipt = Receipt.query.filter_by(id=receipt_id, org_id=org_id).first()
+    if not receipt:
+        return jsonify({"error": "Not found"}), 404
+    if g.org_role == "employee" and receipt.submitted_by != current_user.id:
+        return jsonify({"error": "Not found"}), 404
+    return jsonify(receipt.to_dict(include_items=True)), 200
+
+
+@expense_bp.route("/orgs/<int:org_id>/receipts/<int:receipt_id>/image", methods=["GET"])
+@login_required
+@require_membership()
+def get_receipt_image(org_id, receipt_id):
+    receipt = Receipt.query.filter_by(id=receipt_id, org_id=org_id).first()
+    if not receipt or not receipt.image_filename:
+        return jsonify({"error": "Not found"}), 404
+    if g.org_role == "employee" and receipt.submitted_by != current_user.id:
+        return jsonify({"error": "Not found"}), 404
+
+    path = os.path.join(current_app.config["UPLOAD_FOLDER"], receipt.image_filename)
+    if not os.path.isfile(path):
+        return jsonify({"error": "File missing"}), 404
+    return send_file(path)
 
 
 @expense_bp.route("/orgs/<int:org_id>/expenses", methods=["POST"])
@@ -418,12 +633,19 @@ def reject_expense(org_id, expense_id):
 def get_expense_image(org_id, expense_id):
     """Serve receipt image only to authorized org members (not a public static folder)."""
     expense = _get_expense_or_404(org_id, expense_id)
-    if not expense or not expense.image_filename:
+    if not expense:
         return jsonify({"error": "Not found"}), 404
     if not _employee_owns(expense):
         return jsonify({"error": "Not found"}), 404
 
-    path = os.path.join(current_app.config["UPLOAD_FOLDER"], expense.image_filename)
+    filename = expense.image_filename
+    if not filename and expense.receipt_id:
+        receipt = Receipt.query.filter_by(id=expense.receipt_id, org_id=org_id).first()
+        filename = receipt.image_filename if receipt else None
+    if not filename:
+        return jsonify({"error": "Not found"}), 404
+
+    path = os.path.join(current_app.config["UPLOAD_FOLDER"], filename)
     if not os.path.isfile(path):
         return jsonify({"error": "File missing"}), 404
 

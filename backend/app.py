@@ -16,6 +16,22 @@ csrf = CSRFProtect()
 limiter = Limiter(key_func=get_remote_address, default_limits=["200 per hour"])
 
 
+def _ensure_sqlite_columns(db):
+    """SQLite create_all does not ALTER existing tables — add new columns safely."""
+    from sqlalchemy import inspect, text
+
+    try:
+        insp = inspect(db.engine)
+    except Exception:
+        return
+    if "expenses" not in insp.get_table_names():
+        return
+    cols = {c["name"] for c in insp.get_columns("expenses")}
+    if "receipt_id" not in cols:
+        with db.engine.begin() as conn:
+            conn.execute(text("ALTER TABLE expenses ADD COLUMN receipt_id INTEGER"))
+
+
 def create_app(test_config=None):
     app = Flask(__name__)
 
@@ -99,6 +115,7 @@ def create_app(test_config=None):
 
     with app.app_context():
         db.create_all()
+        _ensure_sqlite_columns(db)
 
     # --- Security headers ---
     @app.after_request

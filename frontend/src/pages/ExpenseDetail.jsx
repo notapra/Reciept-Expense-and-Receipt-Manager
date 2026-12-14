@@ -95,6 +95,16 @@ export default function ExpenseDetail() {
         <dt>Submitter</dt><dd>{expense.submitter_email}</dd>
         <dt>Notes</dt><dd>{expense.notes || '—'}</dd>
         <dt>Personal</dt><dd>{expense.is_personal ? 'Yes' : 'No'}</dd>
+        {expense.receipt_id && (
+          <>
+            <dt>Receipt</dt>
+            <dd>
+              <Link to={`/app/receipts/${expense.receipt_id}`}>
+                View full receipt
+              </Link>
+            </dd>
+          </>
+        )}
         {expense.rejection_note && (
           <>
             <dt>Rejection note</dt>
@@ -103,15 +113,19 @@ export default function ExpenseDetail() {
         )}
       </dl>
 
-      {expense.has_image && (
+      {(expense.has_image || expense.receipt_id) && (
         <p>
           <a
-            href={`${API_BASE}/api/orgs/${currentOrg.id}/expenses/${id}/image`}
+            href={
+              expense.has_image || expense.receipt_id
+                ? `${API_BASE}/api/orgs/${currentOrg.id}/expenses/${id}/image`
+                : '#'
+            }
             target="_blank"
             rel="noreferrer"
             className="btn btn-ghost"
           >
-            View receipt
+            View receipt image
           </a>
         </p>
       )}

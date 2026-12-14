@@ -334,6 +334,7 @@ input:focus, select:focus, textarea:focus {
 }
 .badge-pending { background: var(--warn-soft); color: var(--warn); }
 .badge-approved { background: var(--success-soft); color: var(--success); }
+.badge-mixed { background: var(--warning-soft, #fef3c7); color: var(--warning, #b45309); }
 .badge-rejected { background: var(--danger-soft); color: var(--danger); }
 
 .filter-bar {
@@ -462,6 +463,103 @@ input:focus, select:focus, textarea:focus {
   text-align: center;
   gap: 0.75rem;
   padding: 3rem;
+}
+
+.modal-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 1rem 0;
+}
+
+/* Receipt item review */
+.receipt-meta {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+.receipt-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin-bottom: 1.5rem;
+  padding-bottom: 5rem;
+}
+.receipt-item-card {
+  display: grid;
+  grid-template-columns: auto 1.4fr 0.8fr 1fr 1fr;
+  gap: 0.75rem;
+  align-items: end;
+  padding: 1rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  transition: opacity 0.2s, filter 0.2s;
+  position: relative;
+  z-index: 1;
+}
+.receipt-item-card label { margin-bottom: 0; }
+.receipt-item-excluded {
+  opacity: 0.55;
+  filter: grayscale(0.35);
+}
+.receipt-item-excluded .receipt-item-toggle {
+  opacity: 1;
+  filter: none;
+}
+.receipt-item-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+}
+.receipt-item-label {
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+.yes-no-toggle {
+  display: flex;
+  gap: 0.35rem;
+}
+.yes-no-btn {
+  min-width: 3.25rem;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.yes-no-btn.is-active {
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 35%, transparent);
+}
+.vendor-link {
+  font-weight: 600;
+}
+.receipt-review-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem 0 2rem;
+  border-top: 1px solid var(--border);
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  background: linear-gradient(to top, var(--bg) 70%, transparent);
+}
+.receipt-review-actions {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+@media (max-width: 900px) {
+  .receipt-item-card {
+    grid-template-columns: 1fr 1fr;
+  }
+  .receipt-meta {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 800px) {
