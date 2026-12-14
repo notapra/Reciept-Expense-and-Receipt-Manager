@@ -5,12 +5,15 @@ from datetime import date
 
 from flask import Blueprint, Response, g, jsonify, request
 from flask_login import current_user, login_required
-from sqlalchemy import extract, func
+from sqlalchemy import extract
 
 from auth import require_membership
-from models import AuditLog, Category, Expense, db
+from models import AuditLog, Category, Expense, Vendor, db
 
 report_bp = Blueprint("reports", __name__)
+
+STATUS_ORDER = ("approved", "pending", "rejected")
+TRUTHY_FLAGS = {"1", "true", "yes"}
 
 
 def neutralize_csv(value):
@@ -25,23 +28,31 @@ def neutralize_csv(value):
 @login_required
 @require_membership()
 def summary(org_id):
+    # Parse query filters
     year = request.args.get("year", type=int) or date.today().year
+    raw_status = (request.args.get("status") or "").strip().lower()
+    if raw_status in ("", "all"):
+        status_filter = None
+    elif raw_status in STATUS_ORDER:
+        status_filter = raw_status
+    else:
+        return jsonify({"error": "Invalid status"}), 400
+    business_only = (request.args.get("business_only") or "").strip().lower() in TRUTHY_FLAGS
 
-    base = Expense.query.filter(
-        Expense.org_id == org_id,
-        Expense.deleted_at.is_(None),
-        extract("year", Expense.date) == year,
-    )
-    if g.org_role == "employee":
-        base = base.filter(Expense.submitted_by == current_user.id)
-
-    # By category
-    by_category = (
+    # Fetch year expenses in one lean query
+    q = (
         db.session.query(
+            Expense.amount_cents,
+            Expense.date,
+            Expense.status,
+            Expense.is_personal,
+            Expense.image_filename,
             Category.name,
-            func.coalesce(func.sum(Expense.amount_cents), 0),
+            Category.tax_line_label,
+            Vendor.name,
         )
         .outerjoin(Category, Expense.category_id == Category.id)
+        .outerjoin(Vendor, Expense.vendor_id == Vendor.id)
         .filter(
             Expense.org_id == org_id,
             Expense.deleted_at.is_(None),
@@ -49,37 +60,95 @@ def summary(org_id):
         )
     )
     if g.org_role == "employee":
-        by_category = by_category.filter(Expense.submitted_by == current_user.id)
-    by_category = by_category.group_by(Category.name).all()
+        q = q.filter(Expense.submitted_by == current_user.id)
+    rows = q.all()
 
-    # By month
-    by_month = (
-        db.session.query(
-            extract("month", Expense.date),
-            func.coalesce(func.sum(Expense.amount_cents), 0),
-        )
-        .filter(
-            Expense.org_id == org_id,
-            Expense.deleted_at.is_(None),
-            extract("year", Expense.date) == year,
-        )
-    )
-    if g.org_role == "employee":
-        by_month = by_month.filter(Expense.submitted_by == current_user.id)
-    by_month = by_month.group_by(extract("month", Expense.date)).all()
+    # Aggregate totals and breakdowns
+    status_agg = {s: {"count": 0, "total_cents": 0} for s in STATUS_ORDER}
+    business_cents = personal_cents = 0
+    total_cents = count = receipt_count = 0
+    months = [
+        {
+            "month": m,
+            "total_cents": 0,
+            "approved_cents": 0,
+            "pending_cents": 0,
+            "rejected_cents": 0,
+            "count": 0,
+        }
+        for m in range(1, 13)
+    ]
+    cat_agg = {}
+    vendor_agg = {}
 
-    # By status
-    by_status = (
-        db.session.query(Expense.status, func.count(Expense.id), func.coalesce(func.sum(Expense.amount_cents), 0))
-        .filter(
-            Expense.org_id == org_id,
-            Expense.deleted_at.is_(None),
-            extract("year", Expense.date) == year,
-        )
-    )
-    if g.org_role == "employee":
-        by_status = by_status.filter(Expense.submitted_by == current_user.id)
-    by_status = by_status.group_by(Expense.status).all()
+    for amount, exp_date, status, is_personal, image_filename, cat_name, tax_line, vendor_name in rows:
+        amount = int(amount)
+        matches_business = not (business_only and is_personal)
+        matches_status = status_filter is None or status == status_filter
+
+        if matches_business and status in status_agg:
+            status_agg[status]["count"] += 1
+            status_agg[status]["total_cents"] += amount
+
+        if matches_status:
+            if is_personal:
+                personal_cents += amount
+            else:
+                business_cents += amount
+
+        if not (matches_business and matches_status):
+            continue
+
+        total_cents += amount
+        count += 1
+        if image_filename:
+            receipt_count += 1
+
+        slot = months[exp_date.month - 1]
+        slot["total_cents"] += amount
+        slot["count"] += 1
+        if status in status_agg:
+            slot[f"{status}_cents"] += amount
+
+        cat_key = cat_name or "Uncategorized"
+        cat = cat_agg.get(cat_key)
+        if cat is None:
+            cat_agg[cat_key] = {
+                "category": cat_key,
+                "tax_line_label": tax_line,
+                "total_cents": amount,
+                "count": 1,
+            }
+        else:
+            cat["total_cents"] += amount
+            cat["count"] += 1
+            if not cat["tax_line_label"] and tax_line:
+                cat["tax_line_label"] = tax_line
+
+        v_key = vendor_name or "Unassigned"
+        vendor = vendor_agg.get(v_key)
+        if vendor is None:
+            vendor_agg[v_key] = {"vendor": v_key, "total_cents": amount, "count": 1}
+        else:
+            vendor["total_cents"] += amount
+            vendor["count"] += 1
+
+    # Build rollups and all-time pending count
+    by_status = [
+        {"status": s, "count": status_agg[s]["count"], "total_cents": status_agg[s]["total_cents"]}
+        for s in STATUS_ORDER
+        if status_agg[s]["count"] > 0
+    ]
+    by_category = sorted(cat_agg.values(), key=lambda c: (-c["total_cents"], c["category"]))
+    top_vendors = sorted(vendor_agg.values(), key=lambda v: (-v["total_cents"], v["vendor"]))[:8]
+    quarterly = [
+        {
+            "quarter": f"Q{q + 1}",
+            "total_cents": sum(m["total_cents"] for m in months[q * 3:(q + 1) * 3]),
+            "count": sum(m["count"] for m in months[q * 3:(q + 1) * 3]),
+        }
+        for q in range(4)
+    ]
 
     pending_q = Expense.query.filter_by(org_id=org_id, status="pending").filter(
         Expense.deleted_at.is_(None)
@@ -90,18 +159,22 @@ def summary(org_id):
 
     return jsonify({
         "year": year,
-        "by_category": [
-            {"category": name or "Uncategorized", "total_cents": int(total)}
-            for name, total in by_category
-        ],
-        "by_month": [
-            {"month": int(month), "total_cents": int(total)}
-            for month, total in by_month
-        ],
-        "by_status": [
-            {"status": status, "count": count, "total_cents": int(total)}
-            for status, count, total in by_status
-        ],
+        "totals": {
+            "total_cents": total_cents,
+            "count": count,
+            "avg_cents": round(total_cents / count) if count else 0,
+            "approved_cents": status_agg["approved"]["total_cents"],
+            "pending_cents": status_agg["pending"]["total_cents"],
+            "rejected_cents": status_agg["rejected"]["total_cents"],
+            "business_cents": business_cents,
+            "personal_cents": personal_cents,
+            "receipt_count": receipt_count,
+        },
+        "by_category": by_category,
+        "by_month": months,
+        "quarterly": quarterly,
+        "by_status": by_status,
+        "top_vendors": top_vendors,
         "pending_count": pending_count,
     }), 200
 
@@ -112,17 +185,17 @@ def summary(org_id):
 def export_csv(org_id):
     """APPROVED, non-deleted expenses for the year, grouped by category."""
     year = request.args.get("year", type=int) or date.today().year
+    business_only = (request.args.get("business_only") or "").strip().lower() in TRUTHY_FLAGS
 
-    expenses = (
-        Expense.query.filter(
-            Expense.org_id == org_id,
-            Expense.deleted_at.is_(None),
-            Expense.status == "approved",
-            extract("year", Expense.date) == year,
-        )
-        .order_by(Expense.category_id, Expense.date)
-        .all()
+    q = Expense.query.filter(
+        Expense.org_id == org_id,
+        Expense.deleted_at.is_(None),
+        Expense.status == "approved",
+        extract("year", Expense.date) == year,
     )
+    if business_only:
+        q = q.filter(Expense.is_personal.is_(False))
+    expenses = q.order_by(Expense.category_id, Expense.date).all()
 
     output = io.StringIO()
     writer = csv.writer(output)
