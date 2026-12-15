@@ -7,7 +7,7 @@ import StatusBadge from '../components/StatusBadge';
 import ApproveRejectButtons from '../components/ApproveRejectButtons';
 
 export default function Approvals() {
-  const { currentOrg, isAdmin } = useAuth();
+  const { currentOrg, isAdmin, user } = useAuth();
   const [expenses, setExpenses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -17,7 +17,10 @@ export default function Approvals() {
     if (!currentOrg) return;
     setLoading(true);
     try {
-      const data = await api(`/api/orgs/${currentOrg.id}/expenses?status=pending&per_page=50`);
+      // Ungrouped line items — approve/reject must use expense ids, not receipt ids
+      const data = await api(
+        `/api/orgs/${currentOrg.id}/expenses?status=pending&per_page=50&group_by_receipt=0`,
+      );
       setExpenses(data.expenses || []);
       setError('');
     } catch (err) {
@@ -48,6 +51,9 @@ export default function Approvals() {
             date: payload.date,
             vendor_name: null,
             category_name: null,
+            notes: payload.notes || null,
+            receipt_id: payload.receipt_id || null,
+            type: 'expense',
           },
           ...prev,
         ];
@@ -56,8 +62,6 @@ export default function Approvals() {
 
     const onUpdated = (payload) => {
       if (payload.org_id !== currentOrg?.id) return;
-      setExpenses((prev) => prev.filter((e) => e.id !== payload.id || payload.status === 'pending'));
-      // If still pending, refresh row; otherwise remove from queue
       if (payload.status !== 'pending') {
         setExpenses((prev) => prev.filter((e) => e.id !== payload.id));
       }
@@ -110,7 +114,9 @@ export default function Approvals() {
   return (
     <div className="page">
       <h1>Approvals</h1>
-      <p className="muted">Live pending queue — updates appear without reload.</p>
+      <p className="muted">
+        Pending line items — you cannot approve your own submissions.
+      </p>
       {error && <div className="alert alert-error">{error}</div>}
       {loading ? (
         <div className="loading">Loading…</div>
@@ -122,31 +128,50 @@ export default function Approvals() {
             <tr>
               <th>Date</th>
               <th>Submitter</th>
-              <th>Vendor</th>
+              <th>Vendor / Item</th>
               <th>Amount</th>
               <th>Status</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody>
-            {expenses.map((e) => (
-              <tr key={e.id}>
-                <td><Link to={`/app/expenses/${e.id}`}>{e.date}</Link></td>
-                <td>{e.submitter_email}</td>
-                <td>{e.vendor_name || '—'}</td>
-                <td>{formatMoney(e.amount_cents)}</td>
-                <td><StatusBadge status={e.status} /></td>
-                <td>
-                  <ApproveRejectButtons
-                    isAdmin={isAdmin}
-                    status={e.status}
-                    onApprove={() => approve(e.id)}
-                    onReject={(note) => reject(e.id, note)}
-                    busy={busyId === e.id}
-                  />
-                </td>
-              </tr>
-            ))}
+            {expenses.map((e) => {
+              const isOwn = user?.id != null && e.submitted_by === user.id;
+              const vendorItem = [e.vendor_name, e.notes].filter(Boolean).join(' · ') || '—';
+              return (
+                <tr key={e.id}>
+                  <td><Link to={`/app/expenses/${e.id}`}>{e.date}</Link></td>
+                  <td>
+                    {e.submitter_email}
+                    {isOwn ? <span className="muted"> (you)</span> : null}
+                  </td>
+                  <td>
+                    {e.receipt_id ? (
+                      <Link to={`/app/receipts/${e.receipt_id}`}>{vendorItem}</Link>
+                    ) : (
+                      vendorItem
+                    )}
+                  </td>
+                  <td>{formatMoney(e.amount_cents)}</td>
+                  <td><StatusBadge status={e.status} /></td>
+                  <td>
+                    {isOwn ? (
+                      <span className="muted" title="Cannot approve your own expense">
+                        Own expense
+                      </span>
+                    ) : (
+                      <ApproveRejectButtons
+                        isAdmin={isAdmin}
+                        status={e.status}
+                        onApprove={() => approve(e.id)}
+                        onReject={(note) => reject(e.id, note)}
+                        busy={busyId === e.id}
+                      />
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

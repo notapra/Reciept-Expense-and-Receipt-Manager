@@ -75,6 +75,9 @@ def emit_expense_submitted(org_id, expense):
             "submitted_by": expense.submitted_by,
             "submitter_email": expense.submitter.email if expense.submitter else None,
             "date": expense.date.isoformat() if expense.date else None,
+            "notes": expense.notes,
+            "receipt_id": expense.receipt_id,
+            "vendor_name": expense.vendor.name if expense.vendor else None,
         },
         room=f"org_{org_id}_admins",
     )
